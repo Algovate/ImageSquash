@@ -14,6 +14,38 @@ let compressing = false;
 let abortCompress = false;
 let sortMode = 'name';   // 'name' | 'size'
 let sortAsc = true;
+let currentLang = 'zh';
+
+// ── i18n Dictionary ──
+const I18N = {
+  zh: {
+    'no-dir': '未选择目录',
+    'empty-title': '选择一个图片目录',
+    'empty-desc': '选择一个本地文件夹，批量压缩其中的所有图片<br>也可以直接拖拽文件夹到此页面',
+    'open-dir': '打开目录',
+    'empty-hint': '支持 Chrome / Edge 浏览器，其他浏览器有基础功能支持'
+  },
+  en: {
+    'no-dir': 'No directory selected',
+    'empty-title': 'Select an Image Directory',
+    'empty-desc': 'Choose a local folder to batch compress all images inside.<br>You can also drag and drop a folder here.',
+    'open-dir': 'Open Directory',
+    'empty-hint': 'Supports Chrome / Edge. Basic support on other browsers.'
+  }
+};
+
+function applyLang() {
+  document.querySelectorAll('[data-i18n]').forEach(el => {
+    const key = el.dataset.i18n;
+    if (I18N[currentLang] && I18N[currentLang][key]) {
+      if (key === 'empty-desc') {
+        el.innerHTML = I18N[currentLang][key];
+      } else {
+        el.textContent = I18N[currentLang][key];
+      }
+    }
+  });
+}
 
 // ── Worker (inlined as Blob URL to work with file:// protocol) ──
 let worker = null;
@@ -34,7 +66,7 @@ self.onmessage = async (e) => {
 };
 
 async function compressImage({ fileBuffer, fileName, opts }) {
-  const { quality, format, maxWidth, maxHeight, targetSizeKB } = opts;
+  const { quality, format, maxWidth, maxHeight, targetSizeKB, engine } = opts;
   const blob = new Blob([fileBuffer]);
   const img = await createImageBitmap(blob);
   let w = img.width, h = img.height;
@@ -42,14 +74,41 @@ async function compressImage({ fileBuffer, fileName, opts }) {
   if (maxWidth && w > maxWidth) { h = Math.round(h * (maxWidth / w)); w = maxWidth; }
   if (maxHeight && h > maxHeight) { w = Math.round(w * (maxHeight / h)); h = maxHeight; }
 
-  const canvas = new OffscreenCanvas(w, h);
-  canvas.getContext('2d').drawImage(img, 0, 0, w, h);
-  img.close();
-
   let mime = getMime(fileName);
   if (format !== 'original') {
     mime = { jpeg: 'image/jpeg', webp: 'image/webp', png: 'image/png' }[format];
   }
+
+  // Handle WASM Depth Mode
+  if (engine === 'wasm') {
+    try {
+      const res = await compressWithWasm(img, w, h, mime, quality, targetSizeKB);
+      img.close();
+      if (res) return res;
+    } catch (e) {
+      console.warn('WASM engine failed, falling back to Canvas', e);
+    }
+  }
+
+  // Fallback to Canvas Speed Mode
+  const canvas = new OffscreenCanvas(w, h);
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(img, 0, 0, w, h);
+
+  // Apply Watermark
+  if (opts.watermarkText) {
+    const size = parseInt(opts.watermarkSize) || 48;
+    ctx.font = \`bold \${size}px sans-serif\`;
+    ctx.fillStyle = opts.watermarkColor || '#ffffff';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'bottom';
+    ctx.shadowColor = 'rgba(0,0,0,0.6)';
+    ctx.shadowBlur = 4;
+    ctx.shadowOffsetX = 2;
+    ctx.shadowOffsetY = 2;
+    ctx.fillText(opts.watermarkText, w - 20, h - 20);
+  }
+  img.close();
 
   if (mime === 'image/png') {
     const b = await canvas.convertToBlob({ type: mime });
@@ -65,6 +124,34 @@ async function compressImage({ fileBuffer, fileName, opts }) {
   const b = await canvas.convertToBlob({ type: mime, quality });
   const buf = await b.arrayBuffer();
   return { buffer: buf, size: buf.byteLength, width: w, height: h };
+}
+
+async function compressWithWasm(imgBitmap, w, h, mime, quality, targetKB) {
+  const canvas = new OffscreenCanvas(w, h);
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(imgBitmap, 0, 0, w, h);
+  const imageData = ctx.getImageData(0, 0, w, h);
+  
+  if (targetKB) {
+    // Currently JSquash doesn't easily support target size binary search without heavy overhead.
+    // For targetSize, we will return null to fallback to Canvas binary search,
+    // because loading WASM repeatedly for binary search might be too slow.
+    return null;
+  }
+
+  let arrayBuffer = null;
+  if (mime === 'image/jpeg') {
+    const { encode } = await import('https://esm.sh/@jsquash/jpeg');
+    arrayBuffer = await encode(imageData, { quality: Math.round(quality * 100) });
+  } else if (mime === 'image/webp') {
+    const { encode } = await import('https://esm.sh/@jsquash/webp');
+    arrayBuffer = await encode(imageData, { quality: Math.round(quality * 100) });
+  } else {
+    // Other formats (PNG, AVIF) fallback to Canvas
+    return null;
+  }
+  
+  return { buffer: arrayBuffer, size: arrayBuffer.byteLength, width: w, height: h };
 }
 
 async function compressToTargetSize(canvas, mime, targetKB, initialQuality) {
@@ -142,6 +229,12 @@ document.addEventListener('DOMContentLoaded', () => {
     // Show fallback input instead
     setupFallbackInput();
   }
+  
+  // Register Service Worker for PWA
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./sw.js').catch(err => console.warn('SW registration failed:', err));
+  }
+
   initWorker();
   loadSettings();
   bindEvents();
@@ -177,6 +270,22 @@ function loadSettings() {
     if (saved.maxWidth) $('#max-width').value = saved.maxWidth;
     if (saved.maxHeight) $('#max-height').value = saved.maxHeight;
     if (saved.targetSize) $('#target-size').value = saved.targetSize;
+    if (saved.renamePattern) $('#rename-pattern').value = saved.renamePattern;
+    if (saved.watermarkText) $('#watermark-text').value = saved.watermarkText;
+    if (saved.watermarkColor) $('#watermark-color').value = saved.watermarkColor;
+    if (saved.watermarkSize) $('#watermark-size').value = saved.watermarkSize;
+    if (saved.engine) {
+      const radio = document.querySelector(`input[name="engine"][value="${saved.engine}"]`);
+      if (radio) {
+        radio.checked = true;
+        document.querySelectorAll('.radio-group')[1].querySelectorAll('.radio-item').forEach(r => r.classList.remove('active'));
+        radio.closest('.radio-item').classList.add('active');
+      }
+    }
+    if (saved.lang) {
+      currentLang = saved.lang;
+      applyLang();
+    }
   } catch (e) { /* ignore */ }
 }
 
@@ -184,10 +293,16 @@ function saveSettings() {
   const settings = {
     quality: qualitySlider.value,
     format: document.querySelector('input[name="format"]:checked').value,
+    engine: document.querySelector('input[name="engine"]:checked').value,
     output: document.querySelector('input[name="output"]:checked').value,
     maxWidth: $('#max-width').value || '',
     maxHeight: $('#max-height').value || '',
     targetSize: $('#target-size').value || '',
+    renamePattern: $('#rename-pattern').value || '{name}',
+    watermarkText: $('#watermark-text').value || '',
+    watermarkColor: $('#watermark-color').value || '#ffffff',
+    watermarkSize: $('#watermark-size').value || '48',
+    lang: currentLang
   };
   localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
 }
@@ -246,6 +361,13 @@ async function loadFromFileList(fileList) {
 
 // ── Bind Events ──
 function bindEvents() {
+  // Language
+  $('#btn-lang').addEventListener('click', () => {
+    currentLang = currentLang === 'zh' ? 'en' : 'zh';
+    applyLang();
+    saveSettings();
+  });
+
   // Directory
   $('#btn-open-dir').addEventListener('click', openDirectory);
   $('#btn-change-dir').addEventListener('click', openDirectory);
@@ -673,10 +795,15 @@ async function startCompress() {
 
   const quality = parseInt(qualitySlider.value) / 100;
   const formatRadio = document.querySelector('input[name="format"]:checked').value;
+  const engineRadio = document.querySelector('input[name="engine"]:checked').value;
   const outputRadio = document.querySelector('input[name="output"]:checked').value;
   const maxWidth = parseInt($('#max-width').value) || null;
   const maxHeight = parseInt($('#max-height').value) || null;
   const targetSizeKB = parseInt($('#target-size').value) || null;
+  
+  const watermarkText = $('#watermark-text').value || '';
+  const watermarkColor = $('#watermark-color').value || '#ffffff';
+  const watermarkSize = parseInt($('#watermark-size').value) || 48;
 
   // Overwrite confirmation
   if (outputRadio === 'overwrite') {
@@ -717,15 +844,32 @@ async function startCompress() {
       const fileBuffer = await entry.file.arrayBuffer();
 
       const result = await compressInWorker(fileBuffer, entry.name, {
-        quality, format: formatRadio, maxWidth, maxHeight, targetSizeKB,
+        quality, format: formatRadio, maxWidth, maxHeight, targetSizeKB, engine: engineRadio,
+        watermarkText, watermarkColor, watermarkSize
       });
 
       // Determine output filename
-      let outName = entry.name;
+      const baseName = entry.name.substring(0, entry.name.lastIndexOf('.'));
+      const origExt = entry.name.split('.').pop().toLowerCase();
+      let outExt = origExt;
       if (formatRadio !== 'original') {
-        const baseName = outName.substring(0, outName.lastIndexOf('.'));
         const extMap = { jpeg: 'jpg', webp: 'webp', png: 'png' };
-        outName = baseName + '.' + extMap[formatRadio];
+        outExt = extMap[formatRadio];
+      }
+
+      // Parse rename pattern
+      const pattern = $('#rename-pattern').value || '{name}';
+      const dateStr = new Date().toISOString().split('T')[0].replace(/-/g, '');
+      const sizeStr = (result.size / 1024).toFixed(0) + 'KB';
+      
+      let outName = pattern
+        .replace(/{name}/g, baseName)
+        .replace(/{ext}/g, outExt)
+        .replace(/{date}/g, dateStr)
+        .replace(/{size}/g, sizeStr);
+        
+      if (!outName.toLowerCase().endsWith('.' + outExt)) {
+        outName += '.' + outExt;
       }
 
       // Write file

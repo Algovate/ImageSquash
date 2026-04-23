@@ -8,6 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="manifest" href="manifest.json">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -36,10 +37,11 @@
         <span class="logo-text">ImageSquash</span>
       </div>
       <div class="breadcrumb" id="breadcrumb">
-        <span class="breadcrumb-item breadcrumb-home" id="breadcrumb-home">未选择目录</span>
+        <span class="breadcrumb-item breadcrumb-home" id="breadcrumb-home" data-i18n="no-dir">未选择目录</span>
       </div>
     </div>
     <div class="header-right">
+      <button class="btn btn-ghost btn-sm" id="btn-lang" style="margin-right: 16px;">EN / 中文</button>
       <div class="stats-bar" id="stats-bar" style="display:none;">
         <div class="stat">
           <span class="stat-label">图片</span>
@@ -72,15 +74,15 @@
           </defs>
         </svg>
       </div>
-      <h2 class="empty-title">选择一个图片目录</h2>
-      <p class="empty-desc">选择一个本地文件夹，批量压缩其中的所有图片<br>也可以直接拖拽文件夹到此页面</p>
+      <h2 class="empty-title" data-i18n="empty-title">选择一个图片目录</h2>
+      <p class="empty-desc" data-i18n="empty-desc">选择一个本地文件夹，批量压缩其中的所有图片<br>也可以直接拖拽文件夹到此页面</p>
       <button class="btn btn-primary btn-lg" id="btn-open-dir">
         <svg class="btn-icon" viewBox="0 0 20 20" fill="currentColor">
           <path d="M2 6a2 2 0 012-2h5l2 2h5a2 2 0 012 2v6a2 2 0 01-2 2H4a2 2 0 01-2-2V6z"/>
         </svg>
-        打开目录
+        <span data-i18n="open-dir">打开目录</span>
       </button>
-      <p class="empty-hint">支持 Chrome / Edge 浏览器，其他浏览器有基础功能支持</p>
+      <p class="empty-hint" data-i18n="empty-hint">支持 Chrome / Edge 浏览器，其他浏览器有基础功能支持</p>
     </div>
 
     <!-- Image Grid -->
@@ -144,6 +146,24 @@
               <button class="btn btn-ghost btn-sm preset-btn" data-preset="social">社交媒体</button>
               <button class="btn btn-ghost btn-sm preset-btn" data-preset="print">高清打印</button>
             </div>
+          </div>
+
+          <!-- Engine -->
+          <div class="setting-group">
+            <label class="setting-label">压缩引擎</label>
+            <div class="radio-group">
+              <label class="radio-item active" data-engine="canvas">
+                <input type="radio" name="engine" value="canvas" checked>
+                <span class="radio-dot"></span>
+                极速模式 (Canvas)
+              </label>
+              <label class="radio-item" data-engine="wasm">
+                <input type="radio" name="engine" value="wasm">
+                <span class="radio-dot"></span>
+                深度模式 (WASM)
+              </label>
+            </div>
+            <p class="setting-hint" style="margin-top:6px;">深度模式压缩率更高，首次使用需要网络加载引擎组件。</p>
           </div>
 
           <!-- Quality -->
@@ -212,6 +232,23 @@
             <p class="setting-hint">设置后将自动调节质量以满足目标大小</p>
           </div>
 
+          <!-- Watermark -->
+          <div class="setting-group">
+            <label class="setting-label">文字水印</label>
+            <input type="text" id="watermark-text" class="input" placeholder="输入水印文字...">
+            <div class="dim-inputs" style="margin-top:8px;">
+              <div class="input-group">
+                <label class="input-label">颜色</label>
+                <input type="color" id="watermark-color" value="#ffffff" style="width:100%;height:32px;padding:0;border:none;border-radius:4px;cursor:pointer;">
+              </div>
+              <div class="input-group">
+                <label class="input-label">字号</label>
+                <input type="number" class="input" id="watermark-size" value="48" min="10" step="2">
+              </div>
+            </div>
+            <p class="setting-hint" style="margin-top:6px;">留空则不添加水印。水印将自动添加在右下角。</p>
+          </div>
+
           <!-- Output -->
           <div class="setting-group">
             <label class="setting-label">输出方式</label>
@@ -226,6 +263,12 @@
                 <span class="radio-dot"></span>
                 覆盖原文件
               </label>
+            </div>
+            
+            <div style="margin-top: 16px;">
+              <label class="setting-label" style="font-size: 0.8rem; color: var(--text-muted); font-weight: normal; margin-bottom: 6px;">重命名规则 (输出文件名)</label>
+              <input type="text" id="rename-pattern" class="input" value="{name}" placeholder="例如: {name}_squashed">
+              <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 4px;">可用变量: {name}, {ext}, {date}, {size}</div>
             </div>
           </div>
         </div>
