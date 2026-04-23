@@ -73,14 +73,14 @@
         </svg>
       </div>
       <h2 class="empty-title">选择一个图片目录</h2>
-      <p class="empty-desc">使用 File System Access API 直接访问本地文件夹，批量压缩其中的所有图片</p>
+      <p class="empty-desc">选择一个本地文件夹，批量压缩其中的所有图片<br>也可以直接拖拽文件夹到此页面</p>
       <button class="btn btn-primary btn-lg" id="btn-open-dir">
         <svg class="btn-icon" viewBox="0 0 20 20" fill="currentColor">
           <path d="M2 6a2 2 0 012-2h5l2 2h5a2 2 0 012 2v6a2 2 0 01-2 2H4a2 2 0 01-2-2V6z"/>
         </svg>
         打开目录
       </button>
-      <p class="empty-hint">需要使用 Chrome / Edge 浏览器</p>
+      <p class="empty-hint">支持 Chrome / Edge 浏览器，其他浏览器有基础功能支持</p>
     </div>
 
     <!-- Image Grid -->
@@ -102,9 +102,16 @@
           </button>
           <div class="select-controls">
             <button class="btn btn-ghost btn-sm" id="btn-select-all">全选</button>
-            <button class="btn btn-ghost btn-sm" id="btn-deselect-all">取消全选</button>
+            <button class="btn btn-ghost btn-sm" id="btn-deselect-all">取消</button>
             <span class="select-count" id="select-count"></span>
           </div>
+          <span class="toolbar-sep">|</span>
+          <button class="btn btn-ghost btn-sm active" id="btn-sort-name">按名称</button>
+          <button class="btn btn-ghost btn-sm" id="btn-sort-size">按大小</button>
+          <label class="subdirectory-label">
+            <input type="checkbox" id="subdirectory-toggle">
+            <span>包含子目录</span>
+          </label>
         </div>
         <div class="toolbar-right">
           <button class="btn btn-primary" id="btn-compress">
@@ -251,6 +258,7 @@
             <span class="progress-stat-value" id="progress-saved">0 MB</span>
           </div>
         </div>
+        <button class="btn btn-ghost" id="btn-cancel-compress" style="margin-top:16px;width:100%;justify-content:center">取消</button>
       </div>
     </div>
 

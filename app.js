@@ -1,14 +1,47 @@
 /**
- * ImageSquash — 纯浏览器图像压缩工具
- * 使用 File System Access API + Canvas API
+ * ImageSquash v1.1 — 纯浏览器图像压缩工具
+ * File System Access API + Web Worker + Canvas API
  */
 
 const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp', 'bmp', 'gif', 'avif']);
+const SETTINGS_KEY = 'imagesquash_settings';
 
 // ── State ──
-let dirHandle = null;        // FileSystemDirectoryHandle
-let imageEntries = [];       // { name, handle, file, size, url, selected }
+let dirHandle = null;
+let imageEntries = [];   // { name, handle, file, size, url, selected, path }
 let selectedCount = 0;
+let compressing = false;
+let abortCompress = false;
+let sortMode = 'name';   // 'name' | 'size'
+let sortAsc = true;
+
+// ── Worker ──
+let worker = null;
+let workerIdCounter = 0;
+const workerCallbacks = new Map();
+
+function initWorker() {
+  worker = new Worker('compress-worker.js');
+  worker.onmessage = (e) => {
+    const { id, status, result, error } = e.data;
+    const cb = workerCallbacks.get(id);
+    if (!cb) return;
+    workerCallbacks.delete(id);
+    if (status === 'done') cb.resolve(result);
+    else cb.reject(new Error(error));
+  };
+}
+
+function compressInWorker(fileBuffer, fileName, opts) {
+  return new Promise((resolve, reject) => {
+    const id = ++workerIdCounter;
+    workerCallbacks.set(id, { resolve, reject });
+    worker.postMessage(
+      { id, action: 'compress', payload: { fileBuffer, fileName, opts } },
+      [fileBuffer] // transfer
+    );
+  });
+}
 
 // ── DOM refs ──
 const $ = (sel) => document.querySelector(sel);
@@ -26,16 +59,115 @@ const qualityValue = $('#quality-value');
 
 // ── Init ──
 document.addEventListener('DOMContentLoaded', () => {
-  if (!('showDirectoryPicker' in window)) {
-    emptyState.querySelector('.empty-desc').textContent =
-      '您的浏览器不支持 File System Access API，请使用 Chrome 或 Edge 浏览器。';
-    $('#btn-open-dir').disabled = true;
-    $('#btn-open-dir').style.opacity = '0.4';
-    return;
+  const hasAPI = 'showDirectoryPicker' in window;
+  // Even without showDirectoryPicker, we support fallback
+  if (!hasAPI) {
+    // Show fallback input instead
+    setupFallbackInput();
   }
+  initWorker();
+  loadSettings();
   bindEvents();
 });
 
+// ── Settings Persistence ──
+function loadSettings() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY));
+    if (!saved) return;
+    if (saved.quality) {
+      qualitySlider.value = saved.quality;
+      qualityValue.textContent = saved.quality + '%';
+    }
+    if (saved.format) {
+      const radio = document.querySelector(`input[name="format"][value="${saved.format}"]`);
+      if (radio) {
+        radio.checked = true;
+        document.querySelectorAll('.radio-group')[0]
+          .querySelectorAll('.radio-item').forEach(r => r.classList.remove('active'));
+        radio.closest('.radio-item').classList.add('active');
+      }
+    }
+    if (saved.output) {
+      const radio = document.querySelector(`input[name="output"][value="${saved.output}"]`);
+      if (radio) {
+        radio.checked = true;
+        document.querySelectorAll('.radio-group')[1]
+          .querySelectorAll('.radio-item').forEach(r => r.classList.remove('active'));
+        radio.closest('.radio-item').classList.add('active');
+      }
+    }
+    if (saved.maxWidth) $('#max-width').value = saved.maxWidth;
+    if (saved.maxHeight) $('#max-height').value = saved.maxHeight;
+    if (saved.targetSize) $('#target-size').value = saved.targetSize;
+  } catch (e) { /* ignore */ }
+}
+
+function saveSettings() {
+  const settings = {
+    quality: qualitySlider.value,
+    format: document.querySelector('input[name="format"]:checked').value,
+    output: document.querySelector('input[name="output"]:checked').value,
+    maxWidth: $('#max-width').value || '',
+    maxHeight: $('#max-height').value || '',
+    targetSize: $('#target-size').value || '',
+  };
+  localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+}
+
+// ── Fallback input for Firefox/Safari ──
+function setupFallbackInput() {
+  const desc = emptyState.querySelector('.empty-desc');
+  desc.textContent = '选择一个包含图片的文件夹进行批量压缩';
+  const hint = emptyState.querySelector('.empty-hint');
+  hint.textContent = '支持所有现代浏览器';
+
+  // Create hidden input
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.id = 'fallback-input';
+  input.webkitdirectory = true;
+  input.multiple = true;
+  input.style.display = 'none';
+  document.body.appendChild(input);
+
+  input.addEventListener('change', () => {
+    if (input.files.length > 0) {
+      loadFromFileList(input.files);
+    }
+  });
+}
+
+async function loadFromFileList(fileList) {
+  imageEntries = [];
+  imageGrid.innerHTML = '';
+
+  for (const file of fileList) {
+    const ext = file.name.split('.').pop().toLowerCase();
+    if (!IMAGE_EXTENSIONS.has(ext)) continue;
+    imageEntries.push({
+      name: file.name,
+      handle: null,
+      file: file,
+      size: file.size,
+      selected: true,
+      url: null,
+      path: file.webkitRelativePath || file.name,
+    });
+  }
+
+  imageEntries.sort((a, b) => a.name.localeCompare(b.name));
+
+  if (imageEntries.length === 0) {
+    showEmptyDir('选中的文件中没有图片');
+    return;
+  }
+
+  breadcrumb.textContent = imageEntries[0].path.split('/')[0] || '已选文件';
+  showWorkspace();
+}
+
+// ── Bind Events ──
 function bindEvents() {
   // Directory
   $('#btn-open-dir').addEventListener('click', openDirectory);
@@ -46,11 +178,12 @@ function bindEvents() {
   $('#btn-select-all').addEventListener('click', () => toggleAll(true));
   $('#btn-deselect-all').addEventListener('click', () => toggleAll(false));
 
-  // Compress flow
+  // Compress
   $('#btn-compress').addEventListener('click', openSettings);
   $('#btn-close-settings').addEventListener('click', closeSettings);
   settingsOverlay.addEventListener('click', (e) => { if (e.target === settingsOverlay) closeSettings(); });
   $('#btn-start-compress').addEventListener('click', startCompress);
+  $('#btn-cancel-compress').addEventListener('click', () => { abortCompress = true; });
 
   // Quality slider
   qualitySlider.addEventListener('input', () => {
@@ -70,17 +203,170 @@ function bindEvents() {
   // Results
   $('#btn-close-results').addEventListener('click', () => {
     resultsOverlay.style.display = 'none';
-    loadImages(); // refresh to show compressed markers
+    if (dirHandle) loadImages();
   });
+
+  // Sorting
+  $('#btn-sort-name').addEventListener('click', () => { setSortMode('name'); });
+  $('#btn-sort-size').addEventListener('click', () => { setSortMode('size'); });
+
+  // Keyboard shortcuts
+  document.addEventListener('keydown', handleKeyboard);
+
+  // Drag & drop
+  setupDragDrop();
+
+  // Subdirectory toggle
+  const subDirToggle = $('#subdirectory-toggle');
+  if (subDirToggle) {
+    subDirToggle.addEventListener('change', () => {
+      if (dirHandle) loadImages();
+    });
+  }
+}
+
+// ── Keyboard Shortcuts ──
+function handleKeyboard(e) {
+  // Don't interfere with input fields
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+
+  if (e.key === 'Escape') {
+    if (settingsOverlay.classList.contains('active')) closeSettings();
+    return;
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key === 'a') {
+    e.preventDefault();
+    if (workspace.style.display !== 'none') toggleAll(true);
+    return;
+  }
+}
+
+// ── Drag & Drop ──
+function setupDragDrop() {
+  const dropZone = document.body;
+  let dragCount = 0;
+
+  dropZone.addEventListener('dragenter', (e) => {
+    e.preventDefault();
+    dragCount++;
+    document.body.classList.add('drag-over');
+  });
+  dropZone.addEventListener('dragleave', (e) => {
+    e.preventDefault();
+    dragCount--;
+    if (dragCount <= 0) {
+      dragCount = 0;
+      document.body.classList.remove('drag-over');
+    }
+  });
+  dropZone.addEventListener('dragover', (e) => {
+    e.preventDefault();
+  });
+  dropZone.addEventListener('drop', async (e) => {
+    e.preventDefault();
+    dragCount = 0;
+    document.body.classList.remove('drag-over');
+
+    const items = [...e.dataTransfer.items];
+    // Try to get directory handles (Chrome)
+    const handles = [];
+    for (const item of items) {
+      if (item.kind === 'file') {
+        const handle = await item.getAsFileSystemHandle?.();
+        if (handle) handles.push(handle);
+      }
+    }
+
+    if (handles.length > 0) {
+      // Find a directory handle
+      const dirH = handles.find(h => h.kind === 'directory');
+      if (dirH) {
+        dirHandle = dirH;
+        await loadImages();
+        return;
+      }
+      // All files — load them directly
+      const files = [];
+      for (const h of handles) {
+        if (h.kind === 'file') files.push(await h.getFile());
+      }
+      if (files.length > 0) loadFromRawFiles(files);
+      return;
+    }
+
+    // Fallback: use dataTransfer.files
+    if (e.dataTransfer.files.length > 0) {
+      loadFromFileList(e.dataTransfer.files);
+    }
+  });
+}
+
+function loadFromRawFiles(files) {
+  imageEntries = [];
+  imageGrid.innerHTML = '';
+
+  for (const file of files) {
+    const ext = file.name.split('.').pop().toLowerCase();
+    if (!IMAGE_EXTENSIONS.has(ext)) continue;
+    imageEntries.push({
+      name: file.name, handle: null, file, size: file.size,
+      selected: true, url: null, path: file.name,
+    });
+  }
+  imageEntries.sort((a, b) => a.name.localeCompare(b.name));
+  if (imageEntries.length === 0) {
+    showEmptyDir('拖入的文件中没有图片');
+    return;
+  }
+  breadcrumb.textContent = '拖入的文件';
+  showWorkspace();
+}
+
+// ── Sorting ──
+function setSortMode(mode) {
+  if (sortMode === mode) {
+    sortAsc = !sortAsc;
+  } else {
+    sortMode = mode;
+    sortAsc = true;
+  }
+  // Update button states
+  $('#btn-sort-name').classList.toggle('active', mode === 'name');
+  $('#btn-sort-size').classList.toggle('active', mode === 'size');
+
+  sortAndRender();
+}
+
+function sortAndRender() {
+  imageEntries.sort((a, b) => {
+    let cmp = 0;
+    if (sortMode === 'name') cmp = a.name.localeCompare(b.name);
+    else cmp = a.size - b.size;
+    return sortAsc ? cmp : -cmp;
+  });
+
+  imageGrid.innerHTML = '';
+  imageEntries.forEach((entry, i) => {
+    const card = createImageCard(entry, i);
+    imageGrid.appendChild(card);
+    loadThumb(entry, i);
+  });
+  updateSelectCount();
 }
 
 // ── Directory Picker ──
 async function openDirectory() {
-  try {
-    dirHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
-    await loadImages();
-  } catch (err) {
-    if (err.name !== 'AbortError') console.error(err);
+  if ('showDirectoryPicker' in window) {
+    try {
+      dirHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
+      await loadImages();
+    } catch (err) {
+      if (err.name !== 'AbortError') console.error(err);
+    }
+  } else {
+    // Fallback
+    const input = document.getElementById('fallback-input');
+    if (input) input.click();
   }
 }
 
@@ -90,60 +376,76 @@ async function loadImages() {
   imageEntries = [];
   imageGrid.innerHTML = '';
 
-  // Collect image files
-  for await (const [name, handle] of dirHandle.entries()) {
-    if (handle.kind !== 'file') continue;
-    const ext = name.split('.').pop().toLowerCase();
-    if (!IMAGE_EXTENSIONS.has(ext)) continue;
-    const file = await handle.getFile();
-    imageEntries.push({
-      name, handle, file,
-      size: file.size,
-      selected: true,
-      url: null,
-    });
-  }
+  const scanSubDirs = $('#subdirectory-toggle')?.checked || false;
+  await scanDirectory(dirHandle, '', scanSubDirs);
 
-  // Sort by name
-  imageEntries.sort((a, b) => a.name.localeCompare(b.name));
+  // Sort
+  imageEntries.sort((a, b) => {
+    if (sortMode === 'name') return sortAsc ? a.name.localeCompare(b.name) : b.name.localeCompare(a.name);
+    return sortAsc ? a.size - b.size : b.size - a.size;
+  });
 
   if (imageEntries.length === 0) {
-    emptyState.style.display = 'flex';
-    workspace.style.display = 'none';
-    statsBar.style.display = 'none';
-    emptyState.querySelector('.empty-title').textContent = '此目录没有图片';
-    emptyState.querySelector('.empty-desc').textContent = '请选择一个包含图片文件的目录';
+    showEmptyDir('此目录没有图片');
     breadcrumb.textContent = dirHandle.name;
     return;
   }
 
-  // Show workspace
+  breadcrumb.textContent = dirHandle.name;
+  showWorkspace();
+}
+
+async function scanDirectory(handle, prefix, recursive) {
+  for await (const [name, entryHandle] of handle.entries()) {
+    if (entryHandle.kind === 'directory') {
+      if (name === 'compressed') continue; // skip output dir
+      if (recursive) {
+        await scanDirectory(entryHandle, prefix ? `${prefix}/${name}` : name, true);
+      }
+      continue;
+    }
+    const ext = name.split('.').pop().toLowerCase();
+    if (!IMAGE_EXTENSIONS.has(ext)) continue;
+    const file = await entryHandle.getFile();
+    imageEntries.push({
+      name, handle: entryHandle, file, size: file.size,
+      selected: true, url: null,
+      path: prefix ? `${prefix}/${name}` : name,
+      parentHandle: handle,
+    });
+  }
+}
+
+function showEmptyDir(msg) {
+  emptyState.style.display = 'flex';
+  workspace.style.display = 'none';
+  statsBar.style.display = 'none';
+  emptyState.querySelector('.empty-title').textContent = msg;
+  emptyState.querySelector('.empty-desc').textContent = '请选择一个包含图片文件的目录';
+}
+
+function showWorkspace() {
   emptyState.style.display = 'none';
   workspace.style.display = 'block';
   statsBar.style.display = 'flex';
-  breadcrumb.textContent = dirHandle.name;
 
-  // Stats
   const totalSize = imageEntries.reduce((s, e) => s + e.size, 0);
   $('#stat-count').textContent = imageEntries.length;
   $('#stat-size').textContent = formatSize(totalSize);
 
-  // Render cards
+  imageGrid.innerHTML = '';
   imageEntries.forEach((entry, i) => {
     entry.selected = true;
     const card = createImageCard(entry, i);
     imageGrid.appendChild(card);
-    // Lazy load thumbnail
     loadThumb(entry, i);
   });
-
   updateSelectCount();
 }
 
 function createImageCard(entry, index) {
   const card = document.createElement('div');
   card.className = 'image-card selected';
-  card.style.animationDelay = `${Math.min(index * 30, 600)}ms`;
   card.dataset.index = index;
 
   card.innerHTML = `
@@ -152,7 +454,7 @@ function createImageCard(entry, index) {
       <img alt="${entry.name}" loading="lazy">
     </div>
     <div class="image-info">
-      <div class="image-name" title="${entry.name}">${entry.name}</div>
+      <div class="image-name" title="${entry.path || entry.name}">${entry.name}</div>
       <div class="image-meta">${formatSize(entry.size)}</div>
     </div>
   `;
@@ -170,12 +472,9 @@ async function loadThumb(entry, index) {
   try {
     entry.url = URL.createObjectURL(entry.file);
     const card = imageGrid.children[index];
-    if (card) {
-      const img = card.querySelector('img');
-      img.src = entry.url;
-    }
+    if (card) card.querySelector('img').src = entry.url;
   } catch (err) {
-    console.warn(`Failed to load thumb for ${entry.name}`, err);
+    console.warn(`Failed to load thumb: ${entry.name}`, err);
   }
 }
 
@@ -209,6 +508,7 @@ function closeSettings() {
 // ── Compress ──
 async function startCompress() {
   closeSettings();
+  saveSettings();
 
   const quality = parseInt(qualitySlider.value) / 100;
   const formatRadio = document.querySelector('input[name="format"]:checked').value;
@@ -217,16 +517,22 @@ async function startCompress() {
   const maxHeight = parseInt($('#max-height').value) || null;
   const targetSizeKB = parseInt($('#target-size').value) || null;
 
+  // Overwrite confirmation
+  if (outputRadio === 'overwrite') {
+    if (!confirm('确定要覆盖原文件吗？此操作不可撤销。')) return;
+  }
+
   const selected = imageEntries.filter(e => e.selected);
   const total = selected.length;
 
-  // Show progress
+  compressing = true;
+  abortCompress = false;
   progressOverlay.style.display = 'flex';
   updateProgress(0, total, '准备中...', 0);
 
-  // Get/create output directory
+  // Determine output directory
   let outputDir = dirHandle;
-  if (outputRadio === 'subfolder') {
+  if (dirHandle && outputRadio === 'subfolder') {
     outputDir = await dirHandle.getDirectoryHandle('compressed', { create: true });
   }
 
@@ -237,10 +543,19 @@ async function startCompress() {
   const results = [];
 
   for (const entry of selected) {
+    if (abortCompress) {
+      results.push({ name: entry.name, originalSize: entry.size, compressedSize: entry.size, status: 'skip' });
+      done++;
+      continue;
+    }
+
     try {
       updateProgress(done, total, `正在压缩: ${entry.name}`, totalOriginal - totalCompressed);
 
-      const result = await compressImage(entry, {
+      // Read file into ArrayBuffer for transfer to worker
+      const fileBuffer = await entry.file.arrayBuffer();
+
+      const result = await compressInWorker(fileBuffer, entry.name, {
         quality, format: formatRadio, maxWidth, maxHeight, targetSizeKB,
       });
 
@@ -253,124 +568,50 @@ async function startCompress() {
       }
 
       // Write file
-      const outHandle = await outputDir.getFileHandle(outName, { create: true });
-      const writable = await outHandle.createWritable();
-      await writable.write(result.blob);
-      await writable.close();
+      if (dirHandle) {
+        const writeDir = outputRadio === 'overwrite'
+          ? (entry.parentHandle || dirHandle)
+          : outputDir;
+        const outHandle = await writeDir.getFileHandle(outName, { create: true });
+        const writable = await outHandle.createWritable();
+        await writable.write(new Uint8Array(result.buffer));
+        await writable.close();
+      } else {
+        // Fallback: trigger download
+        const blob = new Blob([result.buffer]);
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = outName;
+        a.click();
+        URL.revokeObjectURL(a.href);
+      }
 
       totalOriginal += entry.size;
-      totalCompressed += result.blob.size;
+      totalCompressed += result.size;
 
       results.push({
-        name: entry.name,
-        originalSize: entry.size,
-        compressedSize: result.blob.size,
-        status: 'ok',
+        name: entry.name, originalSize: entry.size,
+        compressedSize: result.size, status: 'ok',
       });
     } catch (err) {
-      console.error(`Failed to compress ${entry.name}:`, err);
+      console.error(`Failed: ${entry.name}`, err);
       failed++;
       results.push({
-        name: entry.name,
-        originalSize: entry.size,
-        compressedSize: entry.size,
-        status: 'fail',
-        error: err.message,
+        name: entry.name, originalSize: entry.size,
+        compressedSize: entry.size, status: 'fail', error: err.message,
       });
     }
 
     done++;
-    updateProgress(done, total, done < total ? `正在压缩: ${selected[Math.min(done, total - 1)].name}` : '完成!', totalOriginal - totalCompressed);
+    updateProgress(done, total,
+      done < total ? `正在压缩: ${selected[Math.min(done, total - 1)].name}` : '完成!',
+      totalOriginal - totalCompressed
+    );
   }
 
-  // Hide progress, show results
+  compressing = false;
   progressOverlay.style.display = 'none';
   showResults(results, totalOriginal, totalCompressed, done, failed);
-}
-
-async function compressImage(entry, opts) {
-  const { quality, format, maxWidth, maxHeight, targetSizeKB } = opts;
-
-  // Load image
-  const img = await createImageBitmap(entry.file);
-  let w = img.width;
-  let h = img.height;
-
-  // Resize if needed
-  if (maxWidth && w > maxWidth) {
-    h = Math.round(h * (maxWidth / w));
-    w = maxWidth;
-  }
-  if (maxHeight && h > maxHeight) {
-    w = Math.round(w * (maxHeight / h));
-    h = maxHeight;
-  }
-
-  // Draw to canvas
-  const canvas = new OffscreenCanvas(w, h);
-  const ctx = canvas.getContext('2d');
-  ctx.drawImage(img, 0, 0, w, h);
-
-  // Determine mime
-  let mime = getMime(entry.name);
-  if (format !== 'original') {
-    const mimeMap = { jpeg: 'image/jpeg', webp: 'image/webp', png: 'image/png' };
-    mime = mimeMap[format];
-  }
-  // PNG doesn't support quality parameter the same way
-  if (mime === 'image/png') {
-    const blob = await canvas.convertToBlob({ type: mime });
-    return { blob };
-  }
-
-  // If target size specified, use binary search for quality
-  if (targetSizeKB) {
-    return await compressToTargetSize(canvas, mime, targetSizeKB, quality);
-  }
-
-  const blob = await canvas.convertToBlob({ type: mime, quality });
-  return { blob };
-}
-
-async function compressToTargetSize(canvas, mime, targetKB, initialQuality) {
-  const targetBytes = targetKB * 1024;
-  let lo = 0.05;
-  let hi = initialQuality;
-  let bestBlob = null;
-
-  // First try with given quality
-  bestBlob = await canvas.convertToBlob({ type: mime, quality: hi });
-  if (bestBlob.size <= targetBytes) return { blob: bestBlob };
-
-  // Binary search
-  for (let i = 0; i < 8; i++) {
-    const mid = (lo + hi) / 2;
-    const blob = await canvas.convertToBlob({ type: mime, quality: mid });
-    if (blob.size <= targetBytes) {
-      bestBlob = blob;
-      lo = mid;
-    } else {
-      hi = mid;
-    }
-  }
-
-  // If still too large, use lowest quality
-  if (!bestBlob || bestBlob.size > targetBytes) {
-    bestBlob = await canvas.convertToBlob({ type: mime, quality: lo });
-  }
-
-  return { blob: bestBlob };
-}
-
-function getMime(filename) {
-  const ext = filename.split('.').pop().toLowerCase();
-  const map = {
-    jpg: 'image/jpeg', jpeg: 'image/jpeg',
-    png: 'image/png', webp: 'image/webp',
-    bmp: 'image/bmp', gif: 'image/gif',
-    avif: 'image/avif',
-  };
-  return map[ext] || 'image/jpeg';
 }
 
 // ── Progress UI ──
@@ -386,18 +627,19 @@ function updateProgress(done, total, detail, savedBytes) {
 
 // ── Results UI ──
 function showResults(results, totalOriginal, totalCompressed, count, failed) {
+  const skipped = results.filter(r => r.status === 'skip').length;
   const savedPct = totalOriginal > 0 ? Math.round((1 - totalCompressed / totalOriginal) * 100) : 0;
 
   $('#result-saved-percent').textContent = savedPct + '%';
   $('#result-original-size').textContent = formatSize(totalOriginal);
   $('#result-compressed-size').textContent = formatSize(totalCompressed);
-  $('#result-count').textContent = count;
-  $('#result-failed').textContent = failed;
+  $('#result-count').textContent = count - skipped;
+  $('#result-failed').textContent = failed + (skipped > 0 ? ` (跳过 ${skipped})` : '');
 
-  // Build table
   const tbody = $('#results-table-body');
   tbody.innerHTML = '';
   results.forEach(r => {
+    if (r.status === 'skip') return;
     const shrink = r.originalSize > 0 ? Math.round((1 - r.compressedSize / r.originalSize) * 100) : 0;
     const tr = document.createElement('tr');
     tr.innerHTML = `

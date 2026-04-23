@@ -99,6 +99,29 @@ body {
 .toolbar-left, .toolbar-right { display: flex; align-items: center; gap: 6px; }
 .select-controls { display: flex; align-items: center; gap: 4px; margin-left: 4px; }
 .select-count { font-size: 0.8rem; color: var(--text-muted); font-weight: 500; }
+.toolbar-sep { color: var(--border); font-size: 0.85rem; margin: 0 2px; user-select: none; }
+.btn-ghost.active { background: var(--accent-soft); color: var(--text); font-weight: 600; }
+
+/* Subdirectory toggle */
+.subdirectory-label {
+  display: flex; align-items: center; gap: 5px;
+  font-size: 0.8rem; color: var(--text-dim);
+  cursor: pointer; margin-left: 4px; user-select: none;
+}
+.subdirectory-label input[type="checkbox"] {
+  width: 14px; height: 14px; accent-color: var(--accent); cursor: pointer;
+}
+
+/* Drag & drop overlay */
+body.drag-over::after {
+  content: '松开以加载图片';
+  position: fixed; inset: 0; z-index: 999;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(255,255,255,0.85);
+  border: 3px dashed var(--accent);
+  font-size: 1.2rem; font-weight: 600; color: var(--text);
+  pointer-events: none;
+}
 
 /* === Image Grid === */
 .image-grid {
