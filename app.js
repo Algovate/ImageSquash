@@ -277,11 +277,22 @@ function bindEvents() {
     });
   });
 
-  // Results
+  // Results & Compare
   $('#btn-close-results').addEventListener('click', () => {
     resultsOverlay.style.display = 'none';
     if (dirHandle) loadImages();
   });
+  $('#btn-close-compare').addEventListener('click', () => {
+    $('#compare-overlay').style.display = 'none';
+  });
+
+  // Presets
+  document.querySelectorAll('.preset-btn').forEach(btn => {
+    btn.addEventListener('click', () => applyPreset(btn.dataset.preset));
+  });
+
+  // Compare Slider
+  setupCompareSlider();
 
   // Sorting
   $('#btn-sort-name').addEventListener('click', () => { setSortMode('name'); });
@@ -300,6 +311,67 @@ function bindEvents() {
       if (dirHandle) loadImages();
     });
   }
+}
+
+// ── V1.2 Features (Presets & Compare) ──
+function applyPreset(preset) {
+  const presets = {
+    web: { quality: 75, format: 'webp', width: 1920, height: null, target: null },
+    email: { quality: 60, format: 'jpeg', width: 1280, height: null, target: 500 },
+    social: { quality: 80, format: 'jpeg', width: 1080, height: 1080, target: null },
+    print: { quality: 100, format: 'jpeg', width: null, height: null, target: null }
+  };
+  const p = presets[preset];
+  if (!p) return;
+
+  qualitySlider.value = p.quality;
+  qualityValue.textContent = p.quality + '%';
+  
+  const formatRadio = document.querySelector(`input[name="format"][value="${p.format}"]`);
+  if (formatRadio) {
+    formatRadio.checked = true;
+    document.querySelectorAll('.radio-group')[0].querySelectorAll('.radio-item').forEach(r => r.classList.remove('active'));
+    formatRadio.closest('.radio-item').classList.add('active');
+  }
+
+  $('#max-width').value = p.width || '';
+  $('#max-height').value = p.height || '';
+  $('#target-size').value = p.target || '';
+}
+
+function setupCompareSlider() {
+  let isDragging = false;
+  const container = $('#compare-container');
+  const handle = $('#compare-slider-handle');
+  const wrapper = $('#compare-before-wrapper');
+
+  handle.addEventListener('mousedown', () => isDragging = true);
+  window.addEventListener('mouseup', () => isDragging = false);
+  window.addEventListener('mousemove', (e) => {
+    if (!isDragging) return;
+    const rect = container.getBoundingClientRect();
+    let x = e.clientX - rect.left;
+    x = Math.max(0, Math.min(x, rect.width));
+    const pct = (x / rect.width) * 100;
+    wrapper.style.width = pct + '%';
+    handle.style.left = pct + '%';
+  });
+}
+
+function openCompare(result) {
+  if (result.status !== 'ok' || !result.compUrl || !result.origUrl) return;
+  $('#compare-after').src = result.compUrl;
+  $('#compare-before').src = result.origUrl;
+  $('#compare-orig-dim').textContent = result.origDim || '';
+  $('#compare-comp-dim').textContent = result.compDim || '';
+  $('#compare-orig-size').textContent = formatSize(result.originalSize);
+  $('#compare-comp-size').textContent = formatSize(result.compressedSize);
+  $('#compare-overlay').style.display = 'flex';
+  
+  const wrapper = $('#compare-before-wrapper');
+  const handle = $('#compare-slider-handle');
+  wrapper.style.width = '50%';
+  handle.style.left = '50%';
 }
 
 // ── Keyboard Shortcuts ──
@@ -489,6 +561,7 @@ async function scanDirectory(handle, prefix, recursive) {
       selected: true, url: null,
       path: prefix ? `${prefix}/${name}` : name,
       parentHandle: handle,
+      width: 0, height: 0
     });
   }
 }
@@ -549,7 +622,18 @@ async function loadThumb(entry, index) {
   try {
     entry.url = URL.createObjectURL(entry.file);
     const card = imageGrid.children[index];
-    if (card) card.querySelector('img').src = entry.url;
+    if (card) {
+      const img = card.querySelector('img');
+      img.src = entry.url;
+      img.onload = () => {
+        entry.width = img.naturalWidth;
+        entry.height = img.naturalHeight;
+        const meta = card.querySelector('.image-meta');
+        if (meta) {
+          meta.textContent = `${entry.width}x${entry.height} • ${formatSize(entry.size)}`;
+        }
+      };
+    }
   } catch (err) {
     console.warn(`Failed to load thumb: ${entry.name}`, err);
   }
@@ -645,6 +729,7 @@ async function startCompress() {
       }
 
       // Write file
+      let compUrl = null;
       if (dirHandle) {
         const writeDir = outputRadio === 'overwrite'
           ? (entry.parentHandle || dirHandle)
@@ -653,14 +738,17 @@ async function startCompress() {
         const writable = await outHandle.createWritable();
         await writable.write(new Uint8Array(result.buffer));
         await writable.close();
+        
+        const outBlob = new Blob([result.buffer]);
+        compUrl = URL.createObjectURL(outBlob);
       } else {
         // Fallback: trigger download
         const blob = new Blob([result.buffer]);
+        compUrl = URL.createObjectURL(blob);
         const a = document.createElement('a');
-        a.href = URL.createObjectURL(blob);
+        a.href = compUrl;
         a.download = outName;
         a.click();
-        URL.revokeObjectURL(a.href);
       }
 
       totalOriginal += entry.size;
@@ -669,6 +757,9 @@ async function startCompress() {
       results.push({
         name: entry.name, originalSize: entry.size,
         compressedSize: result.size, status: 'ok',
+        origUrl: entry.url, compUrl: compUrl,
+        origDim: `${entry.width}x${entry.height}`,
+        compDim: `${result.width}x${result.height}`
       });
     } catch (err) {
       console.error(`Failed: ${entry.name}`, err);
@@ -719,6 +810,8 @@ function showResults(results, totalOriginal, totalCompressed, count, failed) {
     if (r.status === 'skip') return;
     const shrink = r.originalSize > 0 ? Math.round((1 - r.compressedSize / r.originalSize) * 100) : 0;
     const tr = document.createElement('tr');
+    tr.style.cursor = r.status === 'ok' ? 'pointer' : 'default';
+    if (r.status === 'ok') tr.title = '点击查看前后对比';
     tr.innerHTML = `
       <td title="${r.name}" style="max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${r.name}</td>
       <td>${formatSize(r.originalSize)}</td>
@@ -726,6 +819,9 @@ function showResults(results, totalOriginal, totalCompressed, count, failed) {
       <td class="shrink">${r.status === 'ok' ? '-' + shrink + '%' : '-'}</td>
       <td class="${r.status === 'ok' ? 'status-ok' : 'status-fail'}">${r.status === 'ok' ? '✓' : '✗ ' + (r.error || '')}</td>
     `;
+    tr.addEventListener('click', () => {
+      if (r.status === 'ok') openCompare(r);
+    });
     tbody.appendChild(tr);
   });
 

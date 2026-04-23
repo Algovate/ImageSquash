@@ -135,6 +135,17 @@
           <button class="btn-close" id="btn-close-settings">&times;</button>
         </div>
         <div class="settings-body">
+          <!-- Presets -->
+          <div class="setting-group">
+            <label class="setting-label">快速预设</label>
+            <div class="preset-group">
+              <button class="btn btn-ghost btn-sm preset-btn" data-preset="web">Web 优化</button>
+              <button class="btn btn-ghost btn-sm preset-btn" data-preset="email">邮件附件</button>
+              <button class="btn btn-ghost btn-sm preset-btn" data-preset="social">社交媒体</button>
+              <button class="btn btn-ghost btn-sm preset-btn" data-preset="print">高清打印</button>
+            </div>
+          </div>
+
           <!-- Quality -->
           <div class="setting-group">
             <label class="setting-label">
@@ -323,6 +334,40 @@
           </table>
         </div>
         <button class="btn btn-primary btn-lg" id="btn-close-results">完成</button>
+      </div>
+    </div>
+
+    <!-- Compare Overlay -->
+    <div class="compare-overlay" id="compare-overlay" style="display:none;">
+      <div class="compare-card">
+        <div class="compare-header">
+          <h3 id="compare-title">前后对比</h3>
+          <button class="btn-close" id="btn-close-compare">&times;</button>
+        </div>
+        <div class="compare-body">
+          <div class="compare-container" id="compare-container">
+            <img class="compare-img compare-after" id="compare-after" alt="压缩后">
+            <div class="compare-before-wrapper" id="compare-before-wrapper">
+              <img class="compare-img compare-before" id="compare-before" alt="压缩前">
+            </div>
+            <div class="compare-slider-handle" id="compare-slider-handle">
+              <div class="compare-slider-line"></div>
+              <div class="compare-slider-button">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 9l-4 3 4 3M16 9l4 3-4 3"/></svg>
+              </div>
+            </div>
+          </div>
+          <div class="compare-stats">
+            <div class="compare-stat">
+              <span class="compare-stat-label">原始 <span id="compare-orig-dim"></span></span>
+              <span class="compare-stat-value" id="compare-orig-size">0 MB</span>
+            </div>
+            <div class="compare-stat right">
+              <span class="compare-stat-label">压缩后 <span id="compare-comp-dim"></span></span>
+              <span class="compare-stat-value" id="compare-comp-size">0 MB</span>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   </main>
