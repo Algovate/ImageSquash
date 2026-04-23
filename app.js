@@ -15,13 +15,90 @@ let abortCompress = false;
 let sortMode = 'name';   // 'name' | 'size'
 let sortAsc = true;
 
-// ── Worker ──
+// ── Worker (inlined as Blob URL to work with file:// protocol) ──
 let worker = null;
 let workerIdCounter = 0;
 const workerCallbacks = new Map();
 
+const WORKER_CODE = `
+self.onmessage = async (e) => {
+  const { id, action, payload } = e.data;
+  if (action === 'compress') {
+    try {
+      const result = await compressImage(payload);
+      self.postMessage({ id, status: 'done', result });
+    } catch (err) {
+      self.postMessage({ id, status: 'error', error: err.message });
+    }
+  }
+};
+
+async function compressImage({ fileBuffer, fileName, opts }) {
+  const { quality, format, maxWidth, maxHeight, targetSizeKB } = opts;
+  const blob = new Blob([fileBuffer]);
+  const img = await createImageBitmap(blob);
+  let w = img.width, h = img.height;
+
+  if (maxWidth && w > maxWidth) { h = Math.round(h * (maxWidth / w)); w = maxWidth; }
+  if (maxHeight && h > maxHeight) { w = Math.round(w * (maxHeight / h)); h = maxHeight; }
+
+  const canvas = new OffscreenCanvas(w, h);
+  canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+  img.close();
+
+  let mime = getMime(fileName);
+  if (format !== 'original') {
+    mime = { jpeg: 'image/jpeg', webp: 'image/webp', png: 'image/png' }[format];
+  }
+
+  if (mime === 'image/png') {
+    const b = await canvas.convertToBlob({ type: mime });
+    const buf = await b.arrayBuffer();
+    return { buffer: buf, size: buf.byteLength, width: w, height: h };
+  }
+
+  if (targetSizeKB) {
+    const res = await compressToTargetSize(canvas, mime, targetSizeKB, quality);
+    return { buffer: res.buffer, size: res.buffer.byteLength, width: w, height: h };
+  }
+
+  const b = await canvas.convertToBlob({ type: mime, quality });
+  const buf = await b.arrayBuffer();
+  return { buffer: buf, size: buf.byteLength, width: w, height: h };
+}
+
+async function compressToTargetSize(canvas, mime, targetKB, initialQuality) {
+  const targetBytes = targetKB * 1024;
+  let lo = 0.05, hi = initialQuality, bestBuffer = null;
+  let blob = await canvas.convertToBlob({ type: mime, quality: hi });
+  let buf = await blob.arrayBuffer();
+  if (buf.byteLength <= targetBytes) return { buffer: buf };
+  bestBuffer = buf;
+  for (let i = 0; i < 8; i++) {
+    const mid = (lo + hi) / 2;
+    blob = await canvas.convertToBlob({ type: mime, quality: mid });
+    buf = await blob.arrayBuffer();
+    if (buf.byteLength <= targetBytes) { bestBuffer = buf; lo = mid; } else { hi = mid; }
+  }
+  if (!bestBuffer || bestBuffer.byteLength > targetBytes) {
+    blob = await canvas.convertToBlob({ type: mime, quality: lo });
+    bestBuffer = await blob.arrayBuffer();
+  }
+  return { buffer: bestBuffer };
+}
+
+function getMime(filename) {
+  const ext = filename.split('.').pop().toLowerCase();
+  return { jpg:'image/jpeg', jpeg:'image/jpeg', png:'image/png', webp:'image/webp',
+           bmp:'image/bmp', gif:'image/gif', avif:'image/avif' }[ext] || 'image/jpeg';
+}
+`;
+
 function initWorker() {
-  worker = new Worker('compress-worker.js');
+  const blob = new Blob([WORKER_CODE], { type: 'application/javascript' });
+  const url = URL.createObjectURL(blob);
+  worker = new Worker(url);
+  URL.revokeObjectURL(url); // safe to revoke after Worker is created
   worker.onmessage = (e) => {
     const { id, status, result, error } = e.data;
     const cb = workerCallbacks.get(id);
